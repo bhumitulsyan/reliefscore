@@ -21,10 +21,9 @@ const CATEGORY_LABELS = {
   excluded:        '🚫 Wrongly Excluded',
   death_disability:'🕊️ Death / Disability',
   technical:       '💻 Technical Issue',
-  others:          '📝 Others',
+  others:           '📝 Others',
 }
-
-function GovView() {
+function GovView({ token, onUnauth }) {
   const [activeTab, setActiveTab]           = useState('dashboard')
 
   // ── Dashboard state ──
@@ -46,7 +45,7 @@ function GovView() {
 
   // ── Load citizens ──────────────────────────────────────────────────────────
   useEffect(() => {
-    axios.get(`${API}/citizens`)
+    axios.get(`${API}/citizens`, { headers: { 'X-Gov-Token': token || '' } })
       .then(res => setCitizens(res.data.citizens))
       .catch(err => console.log(err))
   }, [])
@@ -54,7 +53,7 @@ function GovView() {
   // ── Load grievances ────────────────────────────────────────────────────────
   const loadGrievances = () => {
     setGLoading(true)
-    axios.get(`${API}/grievances`)
+    axios.get(`${API}/grievances`, { headers: { 'X-Gov-Token': token || '' } })
       .then(res => { setGrievances(res.data.grievances); setGLoading(false) })
       .catch(() => setGLoading(false))
   }
@@ -66,7 +65,7 @@ function GovView() {
   // ── Approve + email ────────────────────────────────────────────────────────
   const handleApprove = (aadhaar) => {
     setApproving(aadhaar)
-    axios.post(`${API}/approve`, { aadhaar })
+    axios.post(`${API}/approve`, { aadhaar }, { headers: { 'X-Gov-Token': token || '' } })
       .then(res => {
         setApprovedSet(prev => new Set([...prev, aadhaar]))
         setApproving(null)
@@ -101,7 +100,8 @@ function GovView() {
   const updateGrievance = (complaint_id, status) => {
     setSaving(complaint_id)
     const note = resNote[complaint_id] || ''
-    axios.patch(`${API}/grievance/${complaint_id}`, { status, resolution_note: note })
+    setResNote(prev => { const n = {...prev}; delete n[complaint_id + '_status']; return n })
+    axios.patch(`${API}/grievance/${complaint_id}`, { status, resolution_note: note }, { headers: { 'X-Gov-Token': token || '' } })
       .then(res => {
         setGrievances(prev => prev.map(g => g.complaint_id === complaint_id ? res.data.grievance : g))
         setSaving(null)
@@ -152,6 +152,88 @@ function GovView() {
               </div>
             ))}
           </div>
+
+          {/* ── Charts ── */}
+          {citizens.length > 0 && (() => {
+            const TIER_C = { Critical:'#E24B4A', High:'#F59E0B', Medium:'#6366F1', Low:'#10B981' }
+            const tiers  = ['Critical','High','Medium','Low']
+            const tierCounts = tiers.map(t => ({
+              tier: t, count: citizens.filter(c => c.priority_tier === t).length,
+              color: TIER_C[t]
+            }))
+            const maxTier = Math.max(...tierCounts.map(t => t.count), 1)
+
+            const districts = [...new Set(citizens.map(c => c.district))]
+            const distData  = districts.map(d => ({
+              district: d.split(',')[0],
+              count: citizens.filter(c => c.district === d).length,
+              amount: citizens.filter(c => c.district === d).reduce((s,c) => s + c.compensation_inr, 0)
+            })).sort((a,b) => b.count - a.count)
+            const maxDist = Math.max(...distData.map(d => d.count), 1)
+
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
+
+                {/* Tier Distribution */}
+                <div style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', boxShadow: '0 2px 8px rgba(0,0,0,.06)' }}>
+                  <p style={{ margin: '0 0 16px', fontWeight: 700, fontSize: 14, color: '#1E293B' }}>📊 Tier Distribution</p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {tierCounts.map(({ tier, count, color }) => (
+                      <div key={tier}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: '#475569' }}>{tier}</span>
+                          <span style={{ fontSize: 12, fontWeight: 800, color }}>
+                            {count} <span style={{ color: '#94A3B8', fontWeight: 400 }}>({citizens.length ? Math.round(count/citizens.length*100) : 0}%)</span>
+                          </span>
+                        </div>
+                        <div style={{ height: 8, background: '#F1F5F9', borderRadius: 8, overflow: 'hidden' }}>
+                          <div style={{
+                            height: '100%', borderRadius: 8, background: color,
+                            width: `${(count / maxTier) * 100}%`,
+                            transition: 'width 1s ease'
+                          }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 11, color: '#94A3B8' }}>Total citizens</span>
+                    <span style={{ fontSize: 13, fontWeight: 800, color: '#1E293B' }}>{citizens.length}</span>
+                  </div>
+                </div>
+
+                {/* District Breakdown */}
+                <div style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', boxShadow: '0 2px 8px rgba(0,0,0,.06)' }}>
+                  <p style={{ margin: '0 0 16px', fontWeight: 700, fontSize: 14, color: '#1E293B' }}>🗺️ District Breakdown</p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {distData.map(({ district, count, amount }) => (
+                      <div key={district}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: '#475569' }}>{district}</span>
+                          <span style={{ fontSize: 12, color: '#64748B' }}>
+                            <span style={{ fontWeight: 800, color: '#1E293B' }}>{count}</span> · ₹{(amount/100000).toFixed(1)}L
+                          </span>
+                        </div>
+                        <div style={{ height: 8, background: '#F1F5F9', borderRadius: 8, overflow: 'hidden' }}>
+                          <div style={{
+                            height: '100%', borderRadius: 8,
+                            background: 'linear-gradient(90deg, #4F46E5, #6366F1)',
+                            width: `${(count / maxDist) * 100}%`,
+                            transition: 'width 1s ease'
+                          }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 11, color: '#94A3B8' }}>Total allocated</span>
+                    <span style={{ fontSize: 13, fontWeight: 800, color: '#4F46E5' }}>₹{(total/100000).toFixed(1)}L</span>
+                  </div>
+                </div>
+
+              </div>
+            )
+          })()}
 
           <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
             <select value={filterTier} onChange={e => setFilterTier(e.target.value)} style={selStyle}>
@@ -314,45 +396,77 @@ function GovView() {
                         {g.documents && g.documents.length > 0 && (
                           <div style={{ marginBottom: 16 }}>
                             <p style={{ margin: '0 0 8px', fontSize: 12, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Attached Documents</p>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                              {g.documents.map((d, i) => (
-                                <span key={i} style={{ background: '#EEF2FF', color: '#4F46E5', fontSize: 12, fontWeight: 600, padding: '4px 12px', borderRadius: 8 }}>📄 {d}</span>
-                              ))}
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                              {g.documents.map((d, i) => {
+                                const isImage = /\.(jpg|jpeg|png|gif|webp)$/i.test(d)
+                                return isImage ? (
+                                  <a key={i} href={`${API}/uploads/${d}`} target="_blank" rel="noreferrer"
+                                    style={{ display: 'block', border: '2px solid #E2E8F0', borderRadius: 10, overflow: 'hidden', width: 100, height: 100 }}>
+                                    <img src={`${API}/uploads/${d}`} alt={d}
+                                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                      onError={e => { e.target.style.display='none'; e.target.parentNode.innerHTML = `<span style="padding:8px;font-size:11px;color:#64748B">📄 ${d}</span>` }} />
+                                  </a>
+                                ) : (
+                                  <a key={i} href={`${API}/uploads/${d}`} target="_blank" rel="noreferrer"
+                                    style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#EEF2FF', color: '#4F46E5',
+                                      fontSize: 12, fontWeight: 600, padding: '8px 14px', borderRadius: 8, textDecoration: 'none',
+                                      border: '1.5px solid #C7D2FE' }}>
+                                    📄 {d}
+                                  </a>
+                                )
+                              })}
                             </div>
                           </div>
                         )}
+
+                        <div style={{ marginBottom: 12 }}>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 6, textTransform: 'uppercase' }}>
+                            Update Status
+                          </label>
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            {STATUS_OPTIONS.map(s => {
+                              const sc2 = STATUS_COLORS[s]
+                              const isCurrent = (resNote[g.complaint_id + '_status'] || g.status) === s
+                              return (
+                                <button key={s}
+                                  onClick={() => setResNote(prev => ({ ...prev, [g.complaint_id + '_status']: s }))}
+                                  style={{
+                                    padding: '8px 16px', borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer',
+                                    border: `2px solid ${isCurrent ? sc2.dot : '#E2E8F0'}`,
+                                    background: isCurrent ? sc2.bg : '#F8FAFC',
+                                    color: isCurrent ? sc2.text : '#64748B',
+                                  }}>
+                                  {s}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
 
                         <div style={{ marginBottom: 14 }}>
                           <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 6, textTransform: 'uppercase' }}>
                             Resolution Note (visible to citizen)
                           </label>
                           <textarea
-                            value={resNote[g.complaint_id] ?? g.resolution_note}
+                            value={resNote[g.complaint_id] ?? g.resolution_note ?? ''}
                             onChange={e => setResNote(prev => ({ ...prev, [g.complaint_id]: e.target.value }))}
-                            placeholder="Enter your response or action taken…"
+                            placeholder="Write your reply to the citizen here…"
                             rows={3}
                             style={{ width: '100%', padding: '10px 14px', border: '2px solid #E2E8F0', borderRadius: 10, fontSize: 14, resize: 'vertical', fontFamily: 'inherit', boxSizing: 'border-box', outline: 'none' }}
                           />
                         </div>
 
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                          {STATUS_OPTIONS.map(s => {
-                            const sc2     = STATUS_COLORS[s]
-                            const isCurrent = g.status === s
-                            return (
-                              <button key={s} disabled={saving === g.complaint_id} onClick={() => updateGrievance(g.complaint_id, s)}
-                                style={{
-                                  padding: '8px 16px', borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer',
-                                  border: `2px solid ${isCurrent ? sc2.dot : '#E2E8F0'}`,
-                                  background: isCurrent ? sc2.bg : '#F8FAFC',
-                                  color: isCurrent ? sc2.text : '#64748B',
-                                  opacity: saving === g.complaint_id ? .6 : 1
-                                }}>
-                                {saving === g.complaint_id && isCurrent ? 'Saving…' : s}
-                              </button>
-                            )
-                          })}
-                        </div>
+                        <button
+                          disabled={saving === g.complaint_id}
+                          onClick={() => updateGrievance(g.complaint_id, resNote[g.complaint_id + '_status'] || g.status)}
+                          style={{
+                            padding: '10px 24px', background: saving === g.complaint_id ? '#94A3B8' : '#4F46E5',
+                            color: '#fff', border: 'none', borderRadius: 10,
+                            fontWeight: 700, fontSize: 14, cursor: saving === g.complaint_id ? 'not-allowed' : 'pointer',
+                            boxShadow: '0 2px 8px rgba(79,70,229,0.25)'
+                          }}>
+                          {saving === g.complaint_id ? 'Saving…' : '📨 Save & Send Reply'}
+                        </button>
                       </div>
                     )}
                   </div>

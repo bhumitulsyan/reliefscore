@@ -1,17 +1,31 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 import pandas as pd
 import numpy as np
 import pickle
 import os
 import uuid
+import secrets
 import smtplib
+import base64
+import re
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime
 
 app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}})
+
+# ── Government credentials ─────────────────────────────────────────────────────
+GOV_USERS = {
+    'BHUMITULSYAN':  {'password': 'bhumitulsyan',  'name': 'Bhumitul Syan'},
+    'PREETISHAJAIN': {'password': 'preetishajain', 'name': 'Preetisha Jain'},
+    'SRISHTISALUJA': {'password': 'srishtisaluja', 'name': 'Srishti Saluja'},
+}
+active_tokens = {}
+
+def is_authenticated(req):
+    return req.headers.get('X-Gov-Token', '') in active_tokens
 
 # ── Email Config ───────────────────────────────────────────────────────────────
 SENDER_EMAIL    = "jainpreetisha@gmail.com"
@@ -90,14 +104,27 @@ le_house      = pkl['le_house']
 FEATURES      = pkl['features']
 
 TIER_BOUNDS  = {'Critical': (75, 100), 'High': (50, 74), 'Medium': (25, 49), 'Low': (0, 24)}
-COMPENSATION = {
-    'Critical': {'Poor': 100000, 'Lower Middle': 75000, 'Middle': 50000, 'Upper Middle': 25000, 'Rich': 0},
-    'High':     {'Poor': 75000,  'Lower Middle': 50000, 'Middle': 35000, 'Upper Middle': 15000, 'Rich': 0},
-    'Medium':   {'Poor': 50000,  'Lower Middle': 35000, 'Middle': 20000, 'Upper Middle': 10000, 'Rich': 0},
-    'Low':      {'Poor': 25000,  'Lower Middle': 15000, 'Middle': 10000, 'Upper Middle': 5000,  'Rich': 0},
+# Maximum possible payout per income category
+MAX_COMPENSATION = {
+    'Poor': 100000, 'Lower Middle': 75000,
+    'Middle': 50000, 'Upper Middle': 25000, 'Rich': 0
 }
 
+def calculate_compensation(score, income_category):
+    """
+    Compensation is directly proportional to the ML vulnerability score.
+    Score 100 = full max payout. Score 0 = zero payout.
+    Rounded to nearest ₹500 for clean numbers.
+    """
+    base = MAX_COMPENSATION.get(income_category.title(), 25000)
+    raw  = (score / 100) * base
+    return int(round(raw / 500) * 500)
+
 grievances = []
+
+# ── Uploads folder ─────────────────────────────────────────────────────────────
+UPLOAD_DIR = os.path.join(BASE_DIR, 'uploads')
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 def encode_row(row):
@@ -109,7 +136,6 @@ def encode_row(row):
         house_enc = le_house.transform([str(row.get('house_type', ''))])[0]
     except Exception:
         house_enc = 0
-
     mapping = {
         'flood_severity':      float(row.get('flood_severity', 0)),
         'land_owned':          float(row.get('land_owned', 0)),
@@ -134,7 +160,7 @@ def score_row(row):
         if lo <= score <= hi:
             tier = t
             break
-    comp = COMPENSATION[tier].get(str(row.get('income_category', 'Poor')).title(), 0)
+    comp = calculate_compensation(score, str(row.get('income_category', 'Poor')))
     return round(score, 1), tier, comp
 
 def build_citizen(row):
@@ -167,7 +193,38 @@ all_citizens = [build_citizen(row) for _, row in df.iterrows()]
 all_citizens.sort(key=lambda c: c['vulnerability_score'], reverse=True)
 print(f"Done — {len(all_citizens)} citizens ready.")
 
-# ── Routes ─────────────────────────────────────────────────────────────────────
+# ── Auth routes ────────────────────────────────────────────────────────────────
+@app.route('/gov/login', methods=['POST'])
+def gov_login():
+    data     = request.get_json()
+    username = data.get('username', '').strip()
+    password = data.get('password', '').strip()
+    user     = GOV_USERS.get(username)
+    if not user or user['password'] != password:
+        return jsonify({'error': 'Invalid username or password.'}), 401
+    token = secrets.token_hex(32)
+    active_tokens[token] = username
+    return jsonify({'token': token, 'name': user['name']})
+
+@app.route('/gov/logout', methods=['POST'])
+def gov_logout():
+    active_tokens.pop(request.headers.get('X-Gov-Token', ''), None)
+    return jsonify({'success': True})
+
+@app.route('/citizen/login', methods=['POST'])
+def citizen_login():
+    data     = request.get_json()
+    aadhaar  = str(data.get('aadhaar', '')).strip()
+    password = str(data.get('password', '')).strip()
+    if aadhaar != password:
+        return jsonify({'error': 'Incorrect password. Your password is your Aadhaar number.'}), 401
+    mask = df['aadhaar'].astype(str).str.strip() == aadhaar
+    if not mask.any():
+        return jsonify({'error': 'Aadhaar not found in the system. Please contact your district office.'}), 404
+    citizen = build_citizen(df[mask].iloc[0])
+    return jsonify({'success': True, 'citizen': citizen})
+
+# ── Public routes ──────────────────────────────────────────────────────────────
 @app.route('/predict', methods=['POST'])
 def predict():
     data    = request.get_json()
@@ -177,12 +234,71 @@ def predict():
         return jsonify({'error': 'Aadhaar not found. Please check the number and try again.'}), 404
     return jsonify({'citizen': build_citizen(df[mask].iloc[0])})
 
+@app.route('/grievance', methods=['POST'])
+def submit_grievance():
+    data = request.get_json()
+    for field in ['aadhaar', 'name', 'category', 'description']:
+        if not data.get(field, '').strip():
+            return jsonify({'error': f'Missing required field: {field}'}), 400
+
+    complaint_id = 'GRV-' + str(uuid.uuid4())[:8].upper()
+
+    # ── Save uploaded files to disk ────────────────────────────────────────────
+    saved_docs = []
+    for doc in data.get('documents', []):
+        if isinstance(doc, dict) and doc.get('data'):
+            fname  = f"{complaint_id}_{doc['name']}"
+            b64    = re.sub(r'^data:.+;base64,', '', doc['data'])
+            with open(os.path.join(UPLOAD_DIR, fname), 'wb') as f:
+                f.write(base64.b64decode(b64))
+            saved_docs.append(fname)
+        elif isinstance(doc, str):
+            saved_docs.append(doc)
+
+    grievances.append({
+        'complaint_id':    complaint_id,
+        'aadhaar':         data['aadhaar'].strip(),
+        'name':            data['name'].strip(),
+        'phone':           data.get('phone', '').strip(),
+        'category':        data['category'].strip(),
+        'subcategory':     data.get('subcategory', '').strip(),
+        'description':     data['description'].strip(),
+        'is_urgent':       data.get('is_urgent', False),
+        'documents':       saved_docs,
+        'status':          'Pending',
+        'resolution_note': '',
+        'submitted_at':    datetime.now().strftime('%d %b %Y, %I:%M %p'),
+        'updated_at':      datetime.now().strftime('%d %b %Y, %I:%M %p'),
+    })
+    return jsonify({'success': True, 'complaint_id': complaint_id}), 201
+
+@app.route('/grievance/track', methods=['POST'])
+def track_grievance():
+    data         = request.get_json()
+    aadhaar      = data.get('aadhaar', '').strip()
+    complaint_id = data.get('complaint_id', '').strip().upper()
+    if complaint_id:
+        results = [g for g in grievances if g['complaint_id'] == complaint_id]
+    else:
+        results = [g for g in grievances if g['aadhaar'] == aadhaar]
+    return jsonify({'complaints': results})
+
+# ── File serving ───────────────────────────────────────────────────────────────
+@app.route('/uploads/<filename>', methods=['GET'])
+def serve_upload(filename):
+    return send_from_directory(UPLOAD_DIR, filename)
+
+# ── Protected routes ───────────────────────────────────────────────────────────
 @app.route('/citizens')
 def get_all_citizens():
+    if not is_authenticated(request):
+        return jsonify({'error': 'Unauthorised. Please log in.'}), 401
     return jsonify({'citizens': all_citizens, 'total': len(all_citizens)})
 
 @app.route('/stats')
 def stats():
+    if not is_authenticated(request):
+        return jsonify({'error': 'Unauthorised.'}), 401
     total_ai    = sum(c['compensation_inr'] for c in all_citizens)
     tier_counts = {}
     for c in all_citizens:
@@ -198,9 +314,10 @@ def stats():
         'rich_avg_score':  round(np.mean(rich), 1) if rich else 0,
     })
 
-# ── Approve + send relief email ────────────────────────────────────────────────
 @app.route('/approve', methods=['POST'])
 def approve_compensation():
+    if not is_authenticated(request):
+        return jsonify({'error': 'Unauthorised.'}), 401
     data    = request.get_json()
     aadhaar = str(data.get('aadhaar', '')).strip()
     if not aadhaar:
@@ -221,50 +338,22 @@ def approve_compensation():
         'email_sent':       email_result
     })
 
-# ── Grievances ─────────────────────────────────────────────────────────────────
-@app.route('/grievance', methods=['POST'])
-def submit_grievance():
-    data = request.get_json()
-    for field in ['aadhaar', 'name', 'category', 'description']:
-        if not data.get(field, '').strip():
-            return jsonify({'error': f'Missing required field: {field}'}), 400
-    complaint_id = 'GRV-' + str(uuid.uuid4())[:8].upper()
-    grievances.append({
-        'complaint_id':    complaint_id,
-        'aadhaar':         data['aadhaar'].strip(),
-        'name':            data['name'].strip(),
-        'phone':           data.get('phone', '').strip(),
-        'category':        data['category'].strip(),
-        'subcategory':     data.get('subcategory', '').strip(),
-        'description':     data['description'].strip(),
-        'is_urgent':       data.get('is_urgent', False),
-        'documents':       data.get('documents', []),
-        'status':          'Pending',
-        'resolution_note': '',
-        'submitted_at':    datetime.now().strftime('%d %b %Y, %I:%M %p'),
-        'updated_at':      datetime.now().strftime('%d %b %Y, %I:%M %p'),
-    })
-    return jsonify({'success': True, 'complaint_id': complaint_id}), 201
-
-@app.route('/grievance/track', methods=['POST'])
-def track_grievance():
-    aadhaar = request.get_json().get('aadhaar', '').strip()
-    return jsonify({'complaints': [g for g in grievances if g['aadhaar'] == aadhaar]})
-
 @app.route('/grievances', methods=['GET'])
 def get_grievances():
+    if not is_authenticated(request):
+        return jsonify({'error': 'Unauthorised.'}), 401
     return jsonify({'grievances': grievances, 'total': len(grievances)})
 
 @app.route('/grievance/<complaint_id>', methods=['PATCH'])
 def update_grievance(complaint_id):
+    if not is_authenticated(request):
+        return jsonify({'error': 'Unauthorised.'}), 401
     data = request.get_json()
     for g in grievances:
         if g['complaint_id'] == complaint_id:
             if 'status'          in data: g['status']          = data['status']
             if 'resolution_note' in data: g['resolution_note'] = data['resolution_note']
             g['updated_at'] = datetime.now().strftime('%d %b %Y, %I:%M %p')
-
-            # Auto-email citizen when grievance status is updated
             citizen = next((c for c in all_citizens if c['aadhaar'] == g['aadhaar']), None)
             if citizen and citizen.get('email'):
                 send_grievance_email(
@@ -274,7 +363,6 @@ def update_grievance(complaint_id):
                     status=g['status'],
                     resolution_note=g.get('resolution_note', '')
                 )
-
             return jsonify({'success': True, 'grievance': g})
     return jsonify({'error': 'Complaint not found'}), 404
 

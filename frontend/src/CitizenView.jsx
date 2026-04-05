@@ -59,14 +59,14 @@ const CATEGORIES = [
 ]
 
 const STATUS_COLORS = {
-  Pending:      { bg: '#FFF8E1', text: '#F59E0B', dot: '#F59E0B' },
+  Pending:        { bg: '#FFF8E1', text: '#F59E0B', dot: '#F59E0B' },
   'Under Review': { bg: '#EEF2FF', text: '#6366F1', dot: '#6366F1' },
-  Resolved:     { bg: '#ECFDF5', text: '#10B981', dot: '#10B981' },
-  Rejected:     { bg: '#FEF2F2', text: '#EF4444', dot: '#EF4444' },
+  Resolved:       { bg: '#ECFDF5', text: '#10B981', dot: '#10B981' },
+  Rejected:       { bg: '#FEF2F2', text: '#EF4444', dot: '#EF4444' },
 }
 
 // ── Main Component ──────────────────────────────────────────────────────────
-function CitizenView() {
+function CitizenView({ citizenData }) {
   const [activeTab, setActiveTab] = useState('search')
 
   // ── Search state ──
@@ -79,7 +79,9 @@ function CitizenView() {
 
   // ── Report state ──
   const [form, setForm] = useState({
-    aadhaar: '', name: '', phone: '',
+    aadhaar: citizenData?.aadhaar || '',
+    name:    citizenData?.name    || '',
+    phone:   citizenData?.phone   || '',
     category: '', subcategory: '', description: '', is_urgent: false
   })
   const [documents, setDocuments]   = useState([])
@@ -88,7 +90,7 @@ function CitizenView() {
   const [formError, setFormError]   = useState('')
 
   // ── Track state ──
-  const [trackAadhaar, setTrackAadhaar] = useState('')
+  const [trackQuery, setTrackQuery]     = useState('')
   const [trackResults, setTrackResults] = useState(null)
   const [tracking, setTracking]         = useState(false)
 
@@ -132,6 +134,90 @@ function CitizenView() {
   const loadDemo = (id) => { setAadhaar(id); setActivePill(id); handleSearch(id) }
 
   const TIER_COLORS = { Critical: '#E24B4A', High: '#F59E0B', Medium: '#6366F1', Low: '#10B981' }
+
+  // ── PDF Export ─────────────────────────────────────────────────────────────
+  const handleDownloadPDF = () => {
+    if (!result) return
+    const tc = TIER_COLORS[result.tier]
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8"/>
+        <title>Relief Summary — ${result.name}</title>
+        <style>
+          * { box-sizing: border-box; margin: 0; padding: 0; }
+          body { font-family: 'Segoe UI', sans-serif; background: #fff; color: #1E293B; padding: 40px; }
+          .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid ${tc}; padding-bottom: 20px; margin-bottom: 28px; }
+          .brand { font-size: 22px; font-weight: 900; color: #0f2044; }
+          .brand p { font-size: 12px; color: #64748B; font-weight: 400; margin-top: 4px; }
+          .badge { background: ${tc}22; color: ${tc}; font-weight: 800; font-size: 13px; padding: 6px 16px; border-radius: 20px; border: 2px solid ${tc}44; }
+          .name { font-size: 26px; font-weight: 900; color: #0f2044; margin-bottom: 6px; }
+          .sub  { font-size: 14px; color: #64748B; margin-bottom: 24px; }
+          .section-title { font-size: 11px; font-weight: 700; color: #94A3B8; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+          .score-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+          .score-num { font-size: 32px; font-weight: 900; color: ${tc}; }
+          .bar-bg { height: 10px; background: #F1F5F9; border-radius: 10px; margin-bottom: 24px; }
+          .bar-fill { height: 10px; background: ${tc}; border-radius: 10px; width: ${result.score}%; }
+          .breakdown { background: #F8FAFC; border-radius: 12px; padding: 16px; margin-bottom: 24px; }
+          .breakdown-row { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 8px; color: #64748B; }
+          .breakdown-row span:last-child { font-weight: 700; color: #1E293B; }
+          .comp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 28px; }
+          .comp-box { border-radius: 12px; padding: 18px; text-align: center; }
+          .comp-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; }
+          .comp-amount { font-size: 24px; font-weight: 900; }
+          .footer { border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 11px; color: #94A3B8; display: flex; justify-content: space-between; }
+          @media print { body { padding: 20px; } }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div class="brand">🏠 ReliefScore India<p>AI-powered Flood Relief Management System</p></div>
+          <div class="badge">${result.tier} Priority</div>
+        </div>
+
+        <div class="name">${result.name}</div>
+        <div class="sub">${result.age} yrs &nbsp;·&nbsp; ${result.livelihood} &nbsp;·&nbsp; ${result.district}</div>
+
+        <div class="section-title">Vulnerability Score</div>
+        <div class="score-row">
+          <span style="font-weight:600;color:#1E293B">AI Risk Assessment</span>
+          <span class="score-num">${result.score}<span style="font-size:16px;color:#94A3B8">/100</span></span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill"></div></div>
+
+        <div class="breakdown">
+          <div class="section-title">Score Breakdown</div>
+          ${result.breakdown.map(b => `
+            <div class="breakdown-row"><span>${b.label}</span><span>+${b.pts} pts</span></div>
+          `).join('')}
+        </div>
+
+        <div class="section-title">Compensation Comparison</div>
+        <div class="comp-grid">
+          <div class="comp-box" style="background:${tc}15;border:2px solid ${tc}33">
+            <div class="comp-label" style="color:${tc}">AI-Assessed Relief</div>
+            <div class="comp-amount" style="color:${tc}">₹${result.compensation.toLocaleString('en-IN')}</div>
+          </div>
+          <div class="comp-box" style="background:#F1F5F9;border:2px solid #E2E8F0">
+            <div class="comp-label" style="color:#94A3B8">Uniform System</div>
+            <div class="comp-amount" style="color:#94A3B8">₹25,000</div>
+          </div>
+        </div>
+
+        <div class="footer">
+          <span>Generated: ${new Date().toLocaleString('en-IN')}</span>
+          <span>National Disaster Management Authority · Government of India</span>
+        </div>
+      </body>
+      </html>
+    `
+    const win = window.open('', '_blank')
+    win.document.write(html)
+    win.document.close()
+    win.focus()
+    setTimeout(() => { win.print(); win.close() }, 500)
+  }
   const tierColor = result ? TIER_COLORS[result.tier] : '#6366F1'
 
   // ── Report logic ──────────────────────────────────────────────────────────
@@ -157,7 +243,7 @@ function CitizenView() {
     fetch('http://localhost:5000/grievance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...form, documents: documents.map(d => d.name) })
+      body: JSON.stringify({ ...form, documents: documents.map(d => ({ name: d.name, data: d.data })) })
     })
       .then(r => r.json())
       .then(data => {
@@ -175,12 +261,18 @@ function CitizenView() {
 
   // ── Track logic ───────────────────────────────────────────────────────────
   const handleTrack = () => {
-    if (!trackAadhaar.trim()) return
+    if (!trackQuery.trim()) return
     setTracking(true); setTrackResults(null)
+    const query = trackQuery.trim()
+    const isComplaintId = query.toUpperCase().startsWith('GRV-')
     fetch('http://localhost:5000/grievance/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ aadhaar: trackAadhaar.trim() })
+      body: JSON.stringify(
+        isComplaintId
+          ? { complaint_id: query.toUpperCase() }
+          : { aadhaar: query }
+      )
     })
       .then(r => r.json())
       .then(data => { setTrackResults(data.complaints); setTracking(false) })
@@ -227,7 +319,6 @@ function CitizenView() {
                 {loading ? '…' : 'Search'}
               </button>
             </div>
-            {/* ── DEMO PILLS — updated to real Aadhaar IDs ── */}
             <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12, color: '#94A3B8', alignSelf: 'center' }}>Try demo:</span>
               {[{id:'2535 4582 4811',label:'Suresh Kumar'},{id:'6574 5552 3547',label:'Vijay Yadav'},{id:'5803 6925 4150',label:'Murugan Das'}].map(({id,label}) => (
@@ -290,11 +381,18 @@ function CitizenView() {
                 </div>
               </div>
 
-              <button onClick={() => setActiveTab('report')}
-                style={{ marginTop: 16, width: '100%', padding: '12px', border: '2px dashed #CBD5E1', borderRadius: 10,
-                  background: 'transparent', color: '#64748B', cursor: 'pointer', fontSize: 14, fontWeight: 600 }}>
-                ⚠️ Disagree with this result? Report an Issue →
-              </button>
+              <div style={{ marginTop: 16, display: 'flex', gap: 10 }}>
+                <button onClick={handleDownloadPDF}
+                  style={{ flex: 1, padding: '12px', border: '2px solid #4F46E5', borderRadius: 10,
+                    background: '#EEF2FF', color: '#4F46E5', cursor: 'pointer', fontSize: 14, fontWeight: 700 }}>
+                  📄 Download PDF Summary
+                </button>
+                <button onClick={() => setActiveTab('report')}
+                  style={{ flex: 1, padding: '12px', border: '2px dashed #CBD5E1', borderRadius: 10,
+                    background: 'transparent', color: '#64748B', cursor: 'pointer', fontSize: 14, fontWeight: 600 }}>
+                  ⚠️ Report an Issue →
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -318,7 +416,7 @@ function CitizenView() {
                   style={{ flex: 1, padding: 12, background: '#4F46E5', color: '#fff', border: 'none', borderRadius: 10, fontWeight: 700, cursor: 'pointer' }}>
                   Submit Another
                 </button>
-                <button onClick={() => { setActiveTab('track'); setTrackAadhaar(form.aadhaar) }}
+                <button onClick={() => { setActiveTab('track'); setTrackQuery(submitted.complaint_id) }}
                   style={{ flex: 1, padding: 12, background: '#F1F5F9', color: '#1E293B', border: 'none', borderRadius: 10, fontWeight: 700, cursor: 'pointer' }}>
                   Track This Complaint
                 </button>
@@ -430,11 +528,11 @@ function CitizenView() {
         <div>
           <div style={{ background: '#fff', borderRadius: 16, padding: 24, boxShadow: '0 2px 12px rgba(0,0,0,.07)', marginBottom: 16 }}>
             <h2 style={{ margin: '0 0 6px', fontSize: 20, color: '#1E293B' }}>Track Your Complaints</h2>
-            <p style={{ margin: '0 0 20px', color: '#64748B', fontSize: 14 }}>Enter your Aadhaar number to see all complaints filed under it.</p>
+            <p style={{ margin: '0 0 20px', color: '#64748B', fontSize: 14 }}>Search by Aadhaar number or Complaint ID (e.g. GRV-B9F3535B)</p>
             <div style={{ display: 'flex', gap: 10 }}>
-              <input value={trackAadhaar} onChange={e => setTrackAadhaar(e.target.value)}
+              <input value={trackQuery} onChange={e => setTrackQuery(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && handleTrack()}
-                placeholder="Your 12-digit Aadhaar number"
+                placeholder="Aadhaar number or Complaint ID"
                 style={{ flex: 1, padding: '12px 16px', border: '2px solid #E2E8F0', borderRadius: 10, fontSize: 15, outline: 'none' }} />
               <button onClick={handleTrack}
                 style={{ padding: '12px 24px', background: '#4F46E5', color: '#fff', border: 'none', borderRadius: 10, fontWeight: 700, cursor: 'pointer', fontSize: 15 }}>
@@ -447,7 +545,7 @@ function CitizenView() {
             trackResults.length === 0 ? (
               <div style={{ background: '#fff', borderRadius: 16, padding: 32, textAlign: 'center', color: '#64748B', boxShadow: '0 2px 12px rgba(0,0,0,.07)' }}>
                 <div style={{ fontSize: 40, marginBottom: 12 }}>📭</div>
-                <p style={{ margin: 0, fontWeight: 600 }}>No complaints found for this Aadhaar number.</p>
+                <p style={{ margin: 0, fontWeight: 600 }}>No complaints found.</p>
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
